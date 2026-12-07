@@ -14,7 +14,7 @@ pub(crate) mod spacemit_k1;
 
 pub(crate) mod qemu_aplic;
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use runtime::{
@@ -24,7 +24,7 @@ use runtime::{
 
 use crate::{
     driver::device::interrupts as interrupt_drivers,
-    sbi::{pmu::SbiPmu, vendor::VendorDevices},
+    sbi::{mpxy::MessageChannel, pmu::SbiPmu, vendor::VendorDevices},
 };
 
 pub(crate) use boot::init;
@@ -78,6 +78,11 @@ pub(crate) trait Board {
         _pmu: &mut Option<SbiPmu>,
     ) -> Result<Option<VendorDevices>> {
         Ok(None)
+    }
+
+    /// Returns the channels this board exposes to supervisor software.
+    fn message_channels(&mut self) -> Vec<Box<dyn MessageChannel>> {
+        Vec::new()
     }
 }
 

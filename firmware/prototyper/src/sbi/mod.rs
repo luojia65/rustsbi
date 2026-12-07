@@ -2,7 +2,7 @@
 //!
 //! Runtime calls the dispatcher through the original RustSBI trait.
 
-use alloc::boxed::Box;
+use alloc::{boxed::Box, vec::Vec};
 use runtime::rustsbi::{self, RustSBI};
 use runtime::{
     Result, console as runtime_console, events, ipi as runtime_ipi, memory::SupervisorMemory,
@@ -33,7 +33,7 @@ use dbtr::SbiDbtr;
 use fwft::SbiFwft;
 use hsm::SbiHsm;
 use ipi::SbiIpi;
-use mpxy::SbiMpxy;
+use mpxy::{MessageChannel, SbiMpxy};
 use pmu::SbiPmu;
 use reset::SbiReset;
 use rfence::SbiRFence;
@@ -85,6 +85,7 @@ pub(crate) fn init(
     vendor: Option<vendor::VendorDevices>,
     pmu: Option<SbiPmu>,
     hardware_wakeup: bool,
+    message_channels: Vec<Box<dyn MessageChannel>>,
 ) -> Result<()> {
     let ipi = runtime_ipi::get().map(|_| SbiIpi);
     events::install(pmu.as_ref().map(|_| pmu::runtime_counters()));
@@ -109,7 +110,7 @@ pub(crate) fn init(
         pmu,
         sta: Some(SbiSta::new(supervisor_memory)),
         sse,
-        mpxy: Some(SbiMpxy::new(supervisor_memory)?),
+        mpxy: Some(SbiMpxy::new(supervisor_memory, message_channels)?),
         vendor: vendor.map(|devices| devices.into_extensions(supervisor_memory)),
     }));
     dispatcher.publish()

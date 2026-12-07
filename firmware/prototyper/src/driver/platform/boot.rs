@@ -107,6 +107,7 @@ pub(crate) fn init(
         vendor,
         pmu,
         runtime::hart::wakeup_installed(),
+        board.message_channels(),
     )?;
     // The release pairs with `wait_until_ready` so secondary harts observe
     // all initialized services before proceeding.
