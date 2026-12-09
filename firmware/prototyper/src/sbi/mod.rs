@@ -18,6 +18,7 @@ pub mod mpxy;
 pub mod pmu;
 pub mod reset;
 pub mod rfence;
+pub(crate) mod sse;
 pub mod sta;
 pub mod suspend;
 pub mod timer;
@@ -36,6 +37,7 @@ use mpxy::{MessageChannel, SbiMpxy};
 use pmu::SbiPmu;
 use reset::SbiReset;
 use rfence::SbiRFence;
+use sse::SbiSse;
 use sta::SbiSta;
 use suspend::SbiSuspend;
 use timer::SbiTimer;
@@ -50,7 +52,7 @@ pub struct SbiDispatcher {
     #[rustsbi(cppc)]
     pub(crate) cppc: Option<SbiCppc>,
     #[rustsbi(dbtr)]
-    pub(crate) dbtr: Option<SbiDbtr>,
+    pub(crate) dbtr: SbiDbtr,
     #[rustsbi(fwft)]
     pub(crate) fwft: Option<SbiFwft>,
     #[rustsbi(ipi)]
@@ -67,6 +69,8 @@ pub struct SbiDispatcher {
     pub(crate) pmu: Option<SbiPmu>,
     #[rustsbi(sta)]
     pub(crate) sta: Option<SbiSta>,
+    #[rustsbi(sse)]
+    pub(crate) sse: Option<SbiSse>,
     #[rustsbi(susp)]
     pub(crate) susp: Option<SbiSuspend>,
     #[rustsbi(mpxy)]
@@ -85,6 +89,9 @@ pub(crate) fn init(
 ) -> Result<()> {
     let ipi = runtime_ipi::get().map(|_| SbiIpi);
     events::install(pmu.as_ref().map(|_| pmu::runtime_counters()));
+    let sse = runtime_ipi::get()
+        .map(|ipi| SbiSse::new(supervisor_memory, ipi, pmu.is_some()))
+        .transpose()?;
 
     let console = runtime_console::get().map(|_| SbiConsole::new(supervisor_memory));
     let ipi_available = ipi.is_some();
@@ -92,7 +99,7 @@ pub(crate) fn init(
     let dispatcher: &'static SbiDispatcher = Box::leak(Box::new(SbiDispatcher {
         console,
         cppc: Some(SbiCppc::new()),
-        dbtr: Some(SbiDbtr::new(supervisor_memory)?),
+        dbtr: SbiDbtr::new(supervisor_memory)?,
         fwft: Some(SbiFwft::new()?),
         ipi,
         timer: SbiTimer,
@@ -102,6 +109,7 @@ pub(crate) fn init(
         hsm,
         pmu,
         sta: Some(SbiSta::new(supervisor_memory)),
+        sse,
         mpxy: Some(SbiMpxy::new(supervisor_memory, message_channels)?),
         vendor: vendor.map(|devices| devices.into_extensions(supervisor_memory)),
     }));

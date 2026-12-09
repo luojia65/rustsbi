@@ -130,7 +130,11 @@ fn remote_fence_process(
     if let Err(error) = validate_hart_mask(hart_mask) {
         return error;
     }
-    if let Err(error) = validate_target_harts(op, current_hart, hart_mask) {
+    if !matches!(
+        op,
+        LocalFence::Instruction | LocalFence::Supervisor { asid: None, .. }
+    ) && let Err(error) = validate_target_harts(op, current_hart, hart_mask)
+    {
         return error;
     }
     if matches!(
@@ -149,6 +153,10 @@ fn remote_fence_process(
         return SbiRet::success(0);
     }
     pmu_firmware_counter_increment(sent_event);
+    let (mask, base) = hart_mask.into_inner();
+    if mask == 0 && base != HartMask::IGNORE_MASK {
+        return SbiRet::success(0);
+    }
     dispatch_validated_fence(op, current_hart, active_target_harts(hart_mask))
 }
 

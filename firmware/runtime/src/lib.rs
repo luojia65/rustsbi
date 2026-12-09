@@ -6,6 +6,7 @@
 //! physical-memory access from it.
 
 #![no_std]
+#![feature(never_type)]
 #![warn(missing_docs)]
 #![cfg_attr(
     any(target_arch = "riscv32", target_arch = "riscv64"),
@@ -37,6 +38,7 @@ cfg_select! {
         pub mod pmu;
         mod recovery;
         pub mod soc;
+        pub mod sse;
         pub mod timer;
     }
     _ => {}

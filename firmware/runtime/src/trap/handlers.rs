@@ -1,9 +1,6 @@
 //! SBI and machine interrupt handlers selected by trap dispatch.
-use super::{
-    Error,
-    frame::{TrapFrame, TrapInfo},
-};
-use crate::rustsbi::SbiRet;
+use super::frame::{TrapFrame, TrapInfo};
+use crate::rustsbi::{SbiRet, spec::sse};
 use crate::{
     boot::{self, NextStage},
     hart::{self, HartEvent},
@@ -11,7 +8,7 @@ use crate::{
     ipi::{self, Ipi},
     irq::LocalIrqDisabled,
 };
-use riscv_csr_spec::standard::isa::values::{status::Privilege, trap::Interrupt, xlen::Xlen};
+use riscv_csr_spec::standard::isa::values::{trap::Interrupt, xlen::Xlen};
 
 // The firmware supplies this symbol through `#[runtime::sbi_policy]`.
 // Both crates use the same Rust ABI and SBI types in the final firmware.
@@ -23,30 +20,31 @@ unsafe extern "Rust" {
     ) -> SbiRet;
 }
 
-pub(super) fn sbi_ecall(frame: &mut TrapFrame, info: &TrapInfo) -> Result<(), Error> {
-    let xlen = info.xlen(Privilege::Supervisor).ok_or(Error::Unsupported)?;
+pub(super) fn sbi_ecall(frame: &mut TrapFrame, info: &TrapInfo, xlen: Xlen) {
     let regs = &mut frame.general;
+    let (extension, function) = (regs.a7, regs.a6);
     let args = [regs.a0, regs.a1, regs.a2, regs.a3, regs.a4, regs.a5];
     let args = if xlen != Xlen::NATIVE {
-        native_args_from_rv32(regs.a7, regs.a6, args)
+        native_args_from_rv32(extension, function, args)
     } else {
         args
     };
-    let hart = hart::current_hart();
     // SAFETY: The firmware's `sbi_policy` symbol has the declared ABI and
     // handles ecalls only after its policy state has been initialized.
-    let ret = unsafe { __rustsbi_runtime_handle_ecall(regs.a7, regs.a6, args) };
+    let ret = unsafe { __rustsbi_runtime_handle_ecall(extension, function, args) };
+    if extension == sse::EID_SSE
+        && function == sse::COMPLETE
+        && crate::sse::take_completion_request()
+        && super::sse::complete(frame, info, xlen)
+    {
+        return;
+    }
+    let regs = &mut frame.general;
     (regs.a0, regs.a1) = match xlen {
         Xlen::X32 => (ret.error as i32 as usize, ret.value as i32 as usize),
         Xlen::X64 => (ret.error, ret.value),
     };
     frame.advance_pc(4, xlen);
-
-    if let Some(hart::ControlTransfer::NonRetentiveResume(next)) = hart::take_control_transfer(hart)
-    {
-        enter_next_stage(frame, next);
-    }
-    Ok(())
 }
 
 /// Converts an RV32 SBI call's arguments to the RV64 policy's register widths.
@@ -106,7 +104,7 @@ fn native_args_from_rv32(extension: usize, function: usize, args: [usize; 6]) ->
 }
 
 fn deliver_event(frame: &mut TrapFrame, ipi: Option<&Ipi>, irq: &LocalIrqDisabled) {
-    let event = hart::take_local_event();
+    let event = hart::take_local_event(irq);
     if let Some(ipi) = ipi {
         ipi.process_pending(irq);
     }

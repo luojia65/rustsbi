@@ -9,6 +9,8 @@ All notable changes to this project will be documented in this file. See [conven
 ### Added
 
 - Implement SBI MPXY channel discovery, attributes, messaging, and notifications in Prototyper.
+- Implement SBI DBTR trigger installation, updates, removal, enable and disable in Prototyper, with hardware access in Runtime.
+- Support SBI SSE software-injected events, S/HS double traps, and Sscofpmf PMU overflow events.
 - Add Milk-V Pioneer (Sophgo SG2042) board configuration (`milkv-pioneer.toml`) with xtask layout and linker-script tests.
 - Add a `#![forbid(unsafe_code)]` Synopsys DesignWare I2C controller driver and Sophgo SG2042 HWMON MCU SBI SRST reset backend.
 - Support T-Head C9xx PMU overflow interrupt control in Prototyper and enable default PMU support on Sophgo SG2042.
@@ -72,6 +74,14 @@ All notable changes to this project will be documented in this file. See [conven
 - Add SpacemiT K1 SoC platform support for RustSBI Prototyper, including OrangePi RV2 board configuration.
 
 ### Modified
+- Share Runtime warmboot for hart starts and non-retentive resumes, removing the resume check from ordinary SBI ecalls.
+- Refine SBI error reporting for hart start and suspend.
+- Use the never type for successful firmware resets.
+- Dispatch non-virtualized supervisor ecalls directly and reuse the saved supervisor XLEN.
+- Combine `mscratch` and `mstatus` reads and clears on Runtime trap entry.
+- Skip per-target capability checks for remote FENCE.I and SFENCE.VMA without an ASID.
+- Skip remote fence dispatch when the hart mask explicitly selects no harts.
+- Cache the per-hart DBTR trigger count for repeated extension probes.
 - Use XLEN-sized sentinel values in trap register tests.
 - Keep per-hart Sstc detection in Runtime's timer service.
 - Save integer return context and original trap metadata before Rust dispatch.
@@ -155,6 +165,8 @@ All notable changes to this project will be documented in this file. See [conven
 
 
 ### Fixed
+- Report DBTR availability per hart and count slots that accept the requested control word.
+- Clear Sscofpmf overflow flags when starting hardware performance counters.
 - Clear pending, masked machine timer interrupts during hart initialization when a platform comparator is available.
 - Gate `mstatus`/`vsstatus` `SDT` on `menvcfg.DTE`/`henvcfg.DTE` and `SPELP`/`MPELP` on `Zicfilp` (`FWFT` `LANDING_PAD`) support during Runtime trap redirection, avoiding false double traps and `mstatus[24:23]` (`VS`) corruption on cores without `Ssdbltrp`/`Zicfilp` such as T-Head C9xx (RVV 0.7.1).
 - Emit `\r\n` in Prototyper M-mode `println!` so serial terminals without LF-to-CRLF mapping render line breaks cleanly.
