@@ -10,7 +10,6 @@ use rpmi::{
 };
 use runtime::{
     Error, Result,
-    boot::DeviceTreeView,
     hart::HartId,
     memory::{MmioRegion, PhysAddr, PhysAddrRange, Shmem, io_barrier},
 };
@@ -19,7 +18,6 @@ use sbi_spec::cppc::register;
 use super::CppcBackend;
 use crate::driver::rpmi::{RpmiBus, version_major};
 
-const CPPC_COMPATIBLE: &str = "riscv,rpmi-cppc";
 const PMP_GRANULARITY: usize = 4;
 
 pub(super) struct RpmiCppc {
@@ -149,13 +147,7 @@ impl FastChannelNotify {
 
 impl RpmiCppc {
     /// Discovers RPMI CPPC support and initializes its optional fast-channel.
-    pub(super) fn init(fdt: &DeviceTreeView<'_>, bus: Arc<RpmiBus>) -> Result<Option<Self>> {
-        if bus
-            .find_service_node(fdt, CPPC_COMPATIBLE, cppc::SERVICE_GROUP_ID)?
-            .is_none()
-        {
-            return Ok(None);
-        }
+    pub(super) fn init(bus: Arc<RpmiBus>) -> Result<Option<Self>> {
         let Some(version) = bus.probe_group(cppc::SERVICE_GROUP_ID)? else {
             return Ok(None);
         };

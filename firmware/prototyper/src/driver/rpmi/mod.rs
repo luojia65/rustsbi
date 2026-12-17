@@ -6,7 +6,7 @@ use alloc::{format, string::String, sync::Arc, vec::Vec};
 use rpmi::{base, service_group, status::Status};
 use runtime::{
     Error, Result,
-    boot::{ColdbootHandoff, DeviceTreeView, FdtNode},
+    boot::{ColdbootHandoff, DeviceTreeView},
 };
 
 use crate::devicetree::{find_unique, is_compatible, phandle, property_rows};
@@ -34,29 +34,50 @@ pub(crate) trait MessageChannel: Send + Sync {
 /// Shared M-mode RPMI client initialized over a discovered transport.
 pub(crate) struct RpmiBus {
     channel: Arc<dyn MessageChannel>,
-    fdt_controller: Option<u32>,
 }
 
-/// Discovers the platform's M-mode RPMI transport and validates its Base service group.
-pub(crate) fn init(
+/// Follow the service's mailbox reference in the trusted boot FDT.
+pub(crate) fn init_for_service(
     fdt: &DeviceTreeView<'_>,
     handoff: &mut ColdbootHandoff,
+    compatible: &str,
+    group: u16,
 ) -> Result<Option<Arc<RpmiBus>>> {
-    let Some(discovered) = shmem::discover(fdt)? else {
+    let Some(controller) = find_unique(fdt, |node, _| {
+        if !is_compatible(node, &[compatible]) {
+            return Ok(None);
+        }
+        let property = node.property("mboxes").ok_or(Error::InvalidParam)?;
+        let mut rows = property_rows::<2>(property.value).ok_or(Error::InvalidParam)?;
+        let (Some([id, service]), None) = (rows.next(), rows.next()) else {
+            return Err(Error::InvalidParam);
+        };
+        if matches!(id, 0 | u32::MAX) || service != u32::from(group) {
+            return Err(Error::InvalidParam);
+        }
+        Ok(Some(id))
+    })?
+    else {
         return Ok(None);
     };
+
+    let discovered = shmem::discover(fdt, controller)?;
     let bus = RpmiBus {
         channel: discovered.channel,
-        fdt_controller: Some(discovered.controller),
     };
-    bus.check_base()?;
-    let hidden_nodes = hidden_fdt_nodes(fdt, discovered.controller)?;
+    let hidden_nodes = hidden_fdt_nodes(fdt, controller)?;
 
     for range in discovered.pmp_ranges.into_iter().flatten() {
         handoff.deny_pmp(range);
     }
     for path in hidden_nodes {
         handoff.hide_fdt_node(path);
+    }
+
+    // Keep the isolation policy even if the endpoint is offline.
+    if let Err(error) = bus.check_base() {
+        warn!("RPMI: Base check failed: {:?}", error);
+        return Ok(None);
     }
 
     info!(
@@ -67,35 +88,6 @@ pub(crate) fn init(
 }
 
 impl RpmiBus {
-    /// Finds the enabled FDT service node bound to this controller and `group`.
-    pub(crate) fn find_service_node<'view, 'tree>(
-        &self,
-        fdt: &'view DeviceTreeView<'tree>,
-        compatible: &str,
-        group: u16,
-    ) -> Result<Option<FdtNode<'view, 'tree>>> {
-        let Some(controller) = self.fdt_controller else {
-            return Ok(None);
-        };
-        find_unique(fdt, |node, _| {
-            if !is_compatible(node, &[compatible]) {
-                return Ok(None);
-            }
-            let property = node.property("mboxes").ok_or(Error::InvalidParam)?;
-            let mut rows = property_rows::<2>(property.value).ok_or(Error::InvalidParam)?;
-            match (rows.next(), rows.next()) {
-                (Some([id, service_group]), None) if id == controller => {
-                    if service_group != u32::from(group) {
-                        return Err(Error::InvalidParam);
-                    }
-                    Ok(Some(node))
-                }
-                (Some(_), None) => Ok(None),
-                _ => Err(Error::InvalidParam),
-            }
-        })
-    }
-
     /// Probes `group` and returns its version when supported.
     pub(crate) fn probe_group(&self, group: u16) -> Result<Option<u32>> {
         let mut reply = [0u32; 2];

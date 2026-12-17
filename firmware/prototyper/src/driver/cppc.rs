@@ -1,13 +1,13 @@
 //! Platform-side CPPC backend discovery and the interface used by SBI policy.
 
-use alloc::{boxed::Box, sync::Arc};
+use alloc::boxed::Box;
 use runtime::{
     Result,
     boot::{ColdbootHandoff, DeviceTreeView},
     hart::HartId,
 };
 
-use super::rpmi::RpmiBus;
+use super::rpmi::init_for_service;
 
 mod rpmi;
 
@@ -27,10 +27,17 @@ pub(crate) trait CppcBackend: Send + Sync {
 pub(crate) fn init(
     fdt: &DeviceTreeView<'_>,
     handoff: &mut ColdbootHandoff,
-    bus: Option<Arc<RpmiBus>>,
-) -> Option<Box<dyn CppcBackend>> {
-    let bus = bus?;
-    match rpmi::RpmiCppc::init(fdt, bus) {
+) -> Result<Option<Box<dyn CppcBackend>>> {
+    let Some(bus) = init_for_service(
+        fdt,
+        handoff,
+        "riscv,rpmi-cppc",
+        ::rpmi::cppc::SERVICE_GROUP_ID,
+    )?
+    else {
+        return Ok(None);
+    };
+    Ok(match rpmi::RpmiCppc::init(bus) {
         Ok(Some(backend)) => {
             for range in backend.private_ranges() {
                 handoff.deny_pmp(range);
@@ -42,5 +49,5 @@ pub(crate) fn init(
             warn!("CPPC: RPMI initialization failed: {:?}", error);
             None
         }
-    }
+    })
 }

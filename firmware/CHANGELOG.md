@@ -170,6 +170,7 @@ All notable changes to this project will be documented in this file. See [conven
 
 
 ### Fixed
+- Keep the RPMI mailbox selected by the CPPC service isolated even when the Base handshake fails.
 - Validate PMP grain, address width, and required slots on each hart, then verify the installed layout by CSR readback.
 - Report DBTR availability per hart and count slots that accept the requested control word.
 - Clear Sscofpmf overflow flags when starting hardware performance counters.

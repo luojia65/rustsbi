@@ -31,21 +31,19 @@ const TOKEN_BLOCK_COUNT: usize = TOKEN_COUNT / TOKENS_PER_BLOCK;
 const TOKEN_SUMMARY_WORDS: usize = TOKEN_BLOCK_COUNT / u64::BITS as usize;
 
 pub(super) struct DiscoveredChannel {
-    pub(super) controller: u32,
     pub(super) channel: Arc<dyn MessageChannel>,
     pub(super) pmp_ranges: [Option<PhysAddrRange>; 5],
 }
 
-/// Discovers the FDT shared-memory RPMI mailbox and acquires its queues and doorbell.
-pub(super) fn discover(fdt: &DeviceTreeView<'_>) -> Result<Option<DiscoveredChannel>> {
-    let Some(node) = find_unique(fdt, |node, _| {
-        Ok(is_compatible(node, &[COMPATIBLE]).then_some(node))
+/// Acquire the queues and doorbell of the mailbox selected by the service.
+pub(super) fn discover(fdt: &DeviceTreeView<'_>, controller: u32) -> Result<DiscoveredChannel> {
+    let node = find_unique(fdt, |node, _| {
+        Ok(
+            (phandle(node) == Some(controller) && is_compatible(node, &[COMPATIBLE]))
+                .then_some(node),
+        )
     })?
-    else {
-        return Ok(None);
-    };
-
-    let controller = phandle(node).ok_or(Error::InvalidParam)?;
+    .ok_or(Error::InvalidParam)?;
     if u32_property(node, "#mbox-cells") != Some(1) {
         return Err(Error::InvalidParam);
     }
@@ -106,11 +104,14 @@ pub(super) fn discover(fdt: &DeviceTreeView<'_>) -> Result<Option<DiscoveredChan
         p2a_req.map(RegRange::as_range),
         a2p_ack.map(RegRange::as_range),
     ];
+    // Never hand off an unrecognized register window of an M-mode mailbox.
+    if fdt.regs(node)?.len() != pmp_ranges.iter().flatten().count() {
+        return Err(Error::InvalidParam);
+    }
 
     let response_words =
         (slot_size - message::HEADER_SIZE_BYTES).min(u16::MAX as usize) / shmem::WORD_SIZE_BYTES;
-    Ok(Some(DiscoveredChannel {
-        controller,
+    Ok(DiscoveredChannel {
         channel: Arc::new(ShmemMailbox {
             request,
             ack,
@@ -125,7 +126,7 @@ pub(super) fn discover(fdt: &DeviceTreeView<'_>) -> Result<Option<DiscoveredChan
             tokens: SpinLock::new(TokenTable::new()),
         }),
         pmp_ranges,
-    }))
+    })
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
