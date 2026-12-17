@@ -155,16 +155,7 @@ impl RpmiCppc {
             return Err(Error::NotSupported);
         }
         let mut harts = Self::discover_harts(&bus)?;
-        let fast = match Self::discover_fast_channel(&bus, &mut harts) {
-            Ok(fast) => fast,
-            Err(error) => {
-                warn!(
-                    "CPPC: fast-channel unavailable, using RPMI requests: {:?}",
-                    error
-                );
-                None
-            }
-        };
+        let fast = Self::discover_fast_channel(&bus, &mut harts)?;
         info!(
             "CPPC: RPMI backend initialized for {} harts (fast-channel: {})",
             harts.iter().flatten().count(),
