@@ -82,7 +82,7 @@ pub(super) fn describe_mtimer(
 pub(super) fn collect_ranges(
     fdt: &DeviceTreeView<'_>,
 ) -> Result<(Option<PhysAddrRange>, Vec<PhysAddrRange>)> {
-    let mut mswi = None;
+    let mut mswi: Option<PhysAddrRange> = None;
     let mut mtimers = Vec::new();
     fdt.try_for_each_enabled_node(|node, _, _| {
         let Some(compatibles) = node.compatible() else {
@@ -99,9 +99,14 @@ pub(super) fn collect_ranges(
                     break;
                 }
                 value if MSWI_COMPATIBLES.contains(&value) => {
-                    if mswi.replace(fdt.reg(node)?.as_range()).is_some() {
-                        return Err(Error::InvalidParam);
-                    }
+                    let range = fdt.reg(node)?.as_range();
+                    mswi = Some(match mswi {
+                        None => range,
+                        Some(old) => PhysAddrRange::new(
+                            old.start().min(range.start()),
+                            old.end().max(range.end()),
+                        )?,
+                    });
                     break;
                 }
                 _ => {}
