@@ -55,7 +55,10 @@ pub(crate) struct AiaTopology {
 }
 
 /// Scans `fdt` once for machine APLIC, CLINT, and IMSIC windows.
-pub(crate) fn aia_topology(fdt: &DeviceTreeView<'_>) -> Result<AiaTopology> {
+pub(crate) fn aia_topology(
+    fdt: &DeviceTreeView<'_>,
+    handoff: &mut ColdbootHandoff,
+) -> Result<AiaTopology> {
     let intc_map = CpuIntcMap::from_fdt(fdt)?;
     let mut machine_aplic = None;
     let mut clint = None;
@@ -66,7 +69,9 @@ pub(crate) fn aia_topology(fdt: &DeviceTreeView<'_>) -> Result<AiaTopology> {
         if is_compatible(node, &["riscv,aplic"]) && node.property("riscv,children").is_some() {
             set_unique(&mut machine_aplic, fdt.reg(node)?)?;
         } else if is_compatible(node, &clint::COMPATIBLES) {
-            set_unique(&mut clint, fdt.reg(node)?.as_range())?;
+            if let Some(range) = clint.replace(fdt.reg(node)?.as_range()) {
+                handoff.deny_pmp(range);
+            }
         } else if is_compatible(node, &[imsic::COMPATIBLE]) {
             if let Some(desc) = imsic::describe(fdt, node, &intc_map)? {
                 set_unique(&mut imsic_desc, desc)?;
