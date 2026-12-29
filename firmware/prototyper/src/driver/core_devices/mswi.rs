@@ -7,6 +7,7 @@
 //! - Reference implementation:
 //!   [OpenSBI MSWI FDT driver](https://github.com/riscv-software-src/opensbi/blob/35511bc6ee1c9c17b6a89b44c52e2044bb51b979/lib/utils/ipi/fdt_ipi_mswi.c).
 
+use alloc::{boxed::Box, vec::Vec};
 use core::mem::{align_of, size_of};
 use runtime::{
     Error, Result,
@@ -26,13 +27,26 @@ pub(super) struct Desc {
 }
 
 /// A machine software-interrupt device backed by per-hart MSIP registers.
-pub(super) struct Mswi {
-    registers: MmioRegion,
-    hart_slots: HartSlotMap,
+pub(super) enum Mswi {
+    Single((MmioRegion, HartSlotMap)),
+    Group(Box<[(MmioRegion, HartSlotMap)]>, HartSlotMap),
 }
 
 impl Mswi {
-    pub(super) fn init(description: Desc) -> Result<Self> {
+    pub(super) fn init(desc: Desc, mut extra: Vec<Desc>) -> Result<Self> {
+        if extra.is_empty() {
+            if !desc.hart_slots.covers_all_enabled() {
+                return Err(Error::InvalidParam);
+            }
+            return Ok(Self::Single(Self::open(desc)?));
+        }
+        extra.push(desc);
+        let owners = HartSlotMap::group(extra.iter().map(|d| &d.hart_slots))?;
+        let banks = extra.into_iter().map(Self::open).collect::<Result<_>>()?;
+        Ok(Self::Group(banks, owners))
+    }
+
+    fn open(description: Desc) -> Result<(MmioRegion, HartSlotMap)> {
         let size = description
             .hart_slots
             .slot_count()
@@ -42,18 +56,18 @@ impl Mswi {
         if !registers.has_aligned_bounds(align_of::<u32>()) {
             return Err(Error::InvalidParam);
         }
-        Ok(Self {
-            registers: MmioRegion::acquire(registers)?,
-            hart_slots: description.hart_slots,
-        })
+        Ok((MmioRegion::acquire(registers)?, description.hart_slots))
     }
 
     fn set_pending(&self, hart: HartId, pending: bool) -> Result<()> {
-        self.registers
-            .write(
-                self.hart_slots.offset(hart, MSIP_STRIDE)?,
-                u32::from(pending).to_le(),
-            )
+        let (registers, slots) = match self {
+            Self::Single(device) => device,
+            Self::Group(devices, owners) => {
+                &devices[owners.get(hart).ok_or(Error::InvalidParam)? as usize]
+            }
+        };
+        registers
+            .write(slots.offset(hart, MSIP_STRIDE)?, u32::from(pending).to_le())
             .map_err(|_| Error::Io)
     }
 }

@@ -77,7 +77,7 @@ pub(crate) fn is_compatible(node: FdtNode<'_, '_>, compatibles: &[&str]) -> bool
 /// Decodes a property composed of fixed-size rows of big-endian cells.
 pub(crate) fn property_rows<const COLUMNS: usize>(
     bytes: &[u8],
-) -> Option<impl Iterator<Item = [u32; COLUMNS]> + '_> {
+) -> Option<impl ExactSizeIterator<Item = [u32; COLUMNS]> + '_> {
     let (cells, trailing_bytes) = bytes.as_chunks::<4>();
     let (rows, trailing_cells) = cells.as_chunks::<COLUMNS>();
     (trailing_bytes.is_empty() && trailing_cells.is_empty())
@@ -119,6 +119,15 @@ impl CpuIntcMap {
         Ok(Self { controllers })
     }
 
+    /// Resolves a CPU interrupt controller, preserving disabled CPU slots.
+    pub(crate) fn resolve(&self, phandle: u32) -> Result<(Option<HartId>, bool)> {
+        self.controllers
+            .iter()
+            .find(|&&(id, _, _)| id == phandle)
+            .map(|&(_, id, enabled)| (HartId::from_raw(id).ok(), enabled))
+            .ok_or(Error::InvalidParam)
+    }
+
     /// Resolves each `interrupts-extended` phandle on `node` to its CPU and hart position.
     pub(crate) fn resolve_interrupts_extended(
         &self,
@@ -134,13 +143,9 @@ impl CpuIntcMap {
         entries
             .enumerate()
             .map(|(index, [phandle, interrupt_id])| {
-                let &(_, hart_id, controller_enabled) = self
-                    .controllers
-                    .iter()
-                    .find(|&&(id, _, _)| id == phandle)
-                    .ok_or(Error::InvalidParam)?;
+                let (hart, controller_enabled) = self.resolve(phandle)?;
                 Ok(CpuInterruptSource {
-                    hart: HartId::from_raw(hart_id).ok(),
+                    hart,
                     controller_enabled,
                     interrupt_id,
                     index: u32::try_from(index).map_err(|_| Error::InvalidParam)?,

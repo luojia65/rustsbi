@@ -52,9 +52,6 @@ pub(super) fn describe_mswi(
 ) -> Result<mswi::Desc> {
     let registers = fdt.reg(node)?;
     let hart_slots = hart_slots(intc_map, node, MSWI_INTERRUPT_ID)?;
-    if !hart_slots.covers_all_enabled() {
-        return Err(Error::InvalidParam);
-    }
     Ok(mswi::Desc {
         registers,
         hart_slots,

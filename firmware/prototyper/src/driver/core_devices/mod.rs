@@ -33,7 +33,7 @@ pub(crate) fn init(fdt: &DeviceTreeView<'_>, handoff: &mut ColdbootHandoff) -> R
     let mut devices = CoreDevices::describe(fdt)?;
     devices.init_irqchip()?;
     devices.init_timer()?;
-    devices.init_ipi(handoff)?;
+    devices.init_ipi(fdt, handoff)?;
     Ok(())
 }
 
@@ -106,7 +106,7 @@ struct TimerCandidates {
 #[derive(Default)]
 struct IpiCandidates {
     plicsw: Option<RegRange>,
-    aclint: Option<mswi::Desc>,
+    aclint: Vec<mswi::Desc>,
     imsic: Option<(imsic::Desc, String)>,
 }
 
@@ -120,7 +120,7 @@ struct IrqchipCandidates {
 struct CoreDevices {
     timer: TimerCandidates,
     ipi: IpiCandidates,
-    clint: Option<(clint::Desc, String)>,
+    clint: clint::Desc,
     irqchip: IrqchipCandidates,
     allow_plicsw: bool,
 }
@@ -153,12 +153,12 @@ impl CoreDevices {
                 aclint::MTIMER_COMPATIBLE => {
                     let description =
                         aclint::describe_mtimer(fdt, node, intc_map, mtimer::MmioAccess::Native)?;
-                    self.timer.aclint.push(description);
+                    push_aclint(&mut self.clint.timer, &mut self.timer.aclint, description);
                 }
                 aclint::THEAD_MTIMER_COMPATIBLE => {
                     let description =
                         aclint::describe_mtimer(fdt, node, intc_map, mtimer::MmioAccess::Word32)?;
-                    self.timer.aclint.push(description);
+                    push_aclint(&mut self.clint.timer, &mut self.timer.aclint, description);
                 }
                 plicsw::COMPATIBLE => {
                     let registers = fdt.reg(node)?;
@@ -166,7 +166,7 @@ impl CoreDevices {
                 }
                 value if aclint::MSWI_COMPATIBLES.contains(&value) => {
                     let description = aclint::describe_mswi(fdt, node, intc_map)?;
-                    set_unique(&mut self.ipi.aclint, description)?;
+                    push_aclint(&mut self.clint.ipi, &mut self.ipi.aclint, description);
                 }
                 imsic::COMPATIBLE => {
                     // A supervisor-only IMSIC still consumes this match.
@@ -178,8 +178,9 @@ impl CoreDevices {
                     }
                 }
                 value if clint::COMPATIBLES.contains(&value) => {
-                    let clint = clint::describe(fdt, node, value)?;
-                    set_unique(&mut self.clint, (clint, absolute_path(source_path)))?;
+                    let clint = clint::describe(fdt, node, value, intc_map)?;
+                    push_clint(&mut self.clint.timer, &mut self.timer.aclint, clint.timer);
+                    push_clint(&mut self.clint.ipi, &mut self.ipi.aclint, clint.ipi);
                 }
                 "riscv,aplic" if node.property("riscv,children").is_some() => {
                     let delegated = node.property("riscv,delegate").is_some()
@@ -216,15 +217,13 @@ impl CoreDevices {
         {
             self.allow_plicsw = true;
             Some(Box::new(Plmt::init(desc)?))
+        } else if let Some(timer) = self.clint.timer.take() {
+            let timers = core::mem::take(&mut self.timer.aclint);
+            Some(Mtimer::init_clints(timer, timers)?)
         } else if !self.timer.aclint.is_empty() {
             self.allow_plicsw = true;
             let descriptions = core::mem::take(&mut self.timer.aclint);
             Some(Mtimer::init_group(descriptions)?)
-        } else if let Some((clint, _)) = &mut self.clint
-            && let Some(description) = clint.timer.take()
-        {
-            self.allow_plicsw = false;
-            Some(Box::new(Mtimer::init(description)?))
         } else {
             self.allow_plicsw = false;
             None
@@ -232,7 +231,7 @@ impl CoreDevices {
         timer::init(timer_device)
     }
 
-    fn init_ipi(&mut self, handoff: &mut ColdbootHandoff) -> Result<()> {
+    fn init_ipi(&mut self, fdt: &DeviceTreeView<'_>, handoff: &mut ColdbootHandoff) -> Result<()> {
         if let Some((imsic, imsic_path)) = self.ipi.imsic.take() {
             match ImsicIpi::init(imsic) {
                 Ok(device) => {
@@ -240,9 +239,12 @@ impl CoreDevices {
 
                     // Hide M-mode interrupt nodes only after IMSIC becomes active,
                     // so software fallback leaves them visible to the next stage.
-                    if let Some((_, clint_path)) = self.clint.take() {
-                        handoff.hide_fdt_node(clint_path);
-                    }
+                    fdt.try_for_each_enabled_node(|node, _, path| {
+                        if is_compatible(node, &clint::COMPATIBLES) {
+                            handoff.hide_fdt_node(absolute_path(path));
+                        }
+                        Ok(())
+                    })?;
                     handoff.hide_fdt_node(imsic_path);
                     if let Some(MachineAplic::Delegated(aplic_path)) =
                         self.irqchip.machine_aplic.take()
@@ -257,19 +259,34 @@ impl CoreDevices {
         }
 
         let plicsw = self.ipi.plicsw.take().filter(|_| self.allow_plicsw);
-        let aclint_ipi = self.ipi.aclint.take();
-        let clint_ipi = self.clint.take().map(|(clint, _)| clint.ipi);
-        let ipi_device: Option<Box<dyn IpiDevice<Software>>> = match (plicsw, aclint_ipi, clint_ipi)
-        {
-            (Some(registers), _, _) => Some(Box::new(PlicSw::init(registers)?)),
-            (None, Some(mswi), _) => Some(Box::new(Mswi::init(mswi)?)),
-            (None, None, Some(clint)) => Some(Box::new(Mswi::init(clint)?)),
-            (None, None, None) => None,
+        let mut mswis = core::mem::take(&mut self.ipi.aclint);
+        let first = self.clint.ipi.take().or_else(|| mswis.pop());
+        let ipi_device: Option<Box<dyn IpiDevice<Software>>> = match (plicsw, first) {
+            (Some(registers), _) => Some(Box::new(PlicSw::init(registers)?)),
+            (None, Some(mswi)) => Some(Box::new(Mswi::init(mswi, mswis)?)),
+            _ => None,
         };
         if let Some(device) = ipi_device {
             ipi::init_software(device)?;
         }
         Ok(())
+    }
+}
+
+// A dedicated ACLINT replaces only the corresponding CLINT resource.
+fn push_aclint<T>(first: &mut Option<T>, nodes: &mut Vec<T>, desc: T) {
+    if first.take().is_some() {
+        nodes.clear();
+    }
+    nodes.push(desc);
+}
+
+fn push_clint<T>(first: &mut Option<T>, nodes: &mut Vec<T>, desc: Option<T>) {
+    if first.is_some() {
+        nodes.reserve_exact(2);
+        nodes.extend(desc);
+    } else if nodes.is_empty() {
+        *first = desc;
     }
 }
 

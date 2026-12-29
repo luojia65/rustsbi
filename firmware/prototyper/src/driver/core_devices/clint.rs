@@ -17,6 +17,7 @@ use super::{
     mswi,
     mtimer::{self, MmioAccess},
 };
+use crate::devicetree::{CpuIntcMap, property_rows};
 
 pub(super) const COMPATIBLES: [&str; 4] = [
     "riscv,clint0",
@@ -28,8 +29,9 @@ const MTIMECMP_OFFSET: usize = 0x4000;
 const MTIME_OFFSET: usize = 0xbff8;
 
 /// Timer and software-IPI resources described by one CLINT node.
+#[derive(Default)]
 pub(super) struct Desc {
-    pub(super) ipi: mswi::Desc,
+    pub(super) ipi: Option<mswi::Desc>,
     pub(super) timer: Option<mtimer::Desc>,
 }
 
@@ -38,9 +40,26 @@ pub(super) fn describe(
     fdt: &DeviceTreeView<'_>,
     node: FdtNode<'_, '_>,
     compatible: &str,
+    intc_map: &CpuIntcMap,
 ) -> Result<Desc> {
     let registers = fdt.reg(node)?;
-    let hart_slots = HartSlotMap::hart_id()?;
+    let hart_slots = if let Some(property) = node.property("interrupts-extended") {
+        let rows = property_rows::<4>(property.value).ok_or(Error::InvalidParam)?;
+        let mut slots = HartSlotMap::table(rows.len());
+        for (slot, [cpu, first, peer, second]) in rows.enumerate() {
+            if cpu != peer || !matches!((first, second), (3, 7) | (7, 3)) {
+                return Err(Error::InvalidParam);
+            }
+            match intc_map.resolve(cpu)? {
+                (Some(hart), true) => slots.insert(hart, slot as u32)?,
+                (None, _) => continue,
+                _ => return Err(Error::InvalidParam),
+            }
+        }
+        slots
+    } else {
+        HartSlotMap::hart_id()?
+    };
     let ipi_size = hart_slots
         .slot_count()
         .checked_mul(size_of::<u32>())
@@ -73,7 +92,7 @@ pub(super) fn describe(
         access,
     };
     Ok(Desc {
-        ipi,
+        ipi: Some(ipi),
         timer: Some(timer),
     })
 }

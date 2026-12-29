@@ -63,6 +63,24 @@ impl Mtimer {
         }
     }
 
+    /// CLINT nodes can have independent counters.
+    pub(super) fn init_clints(first: Desc, mut timers: Vec<Desc>) -> Result<Box<dyn TimerDevice>> {
+        if timers.is_empty() {
+            if !first.hart_slots.covers_all_enabled() {
+                return Err(Error::InvalidParam);
+            }
+            return Ok(Box::new(Self::init(first)?));
+        }
+        timers.push(first);
+        let hart_timer = HartSlotMap::group(timers.iter().map(|d| &d.hart_slots))?;
+        let timers = timers.into_iter().map(Self::init).collect::<Result<_>>()?;
+        Ok(Box::new(MultiMtimer {
+            timers,
+            hart_timer,
+            time_owner: None,
+        }))
+    }
+
     pub(super) fn init(description: Desc) -> Result<Self> {
         let compare_size = description
             .hart_slots
@@ -154,11 +172,10 @@ impl TimerDevice for Mtimer {
 
 /// Composite machine timer aggregating multiple disjoint cluster MTIMER nodes.
 ///
-/// All member nodes must either omit `mtime` (relying on the architectural
-/// `time` CSR) or share a single synchronized `mtime` counter window.
+/// ACLINT MTIMER nodes share a counter. CLINTs can use their local counters.
 struct MultiMtimer {
     timers: Box<[Mtimer]>,
-    hart_timer: Box<[usize]>,
+    hart_timer: HartSlotMap,
     time_owner: Option<usize>,
 }
 
@@ -203,25 +220,24 @@ impl MultiMtimer {
 
 impl TimerDevice for MultiMtimer {
     fn set_compare(&self, hart: HartId, deadline: u64) -> Result<()> {
-        let timer_idx = self
-            .hart_timer
-            .get(hart.index())
-            .copied()
-            .ok_or(Error::InvalidParam)?;
-        self.timers[timer_idx].set_compare(hart, deadline)
+        let timer_idx = self.hart_timer.get(hart).ok_or(Error::InvalidParam)?;
+        self.timers[timer_idx as usize].set_compare(hart, deadline)
     }
 
-    /// Reads the single shared `mtime` counter when one node exposes it.
     fn read_time(&self) -> Result<Option<u64>> {
         match self.time_owner {
             Some(owner) => self.timers[owner].read_time(),
-            None => Ok(None),
+            None => {
+                let hart = HartId::current();
+                let owner = self.hart_timer.get(hart).ok_or(Error::InvalidParam)?;
+                self.timers[owner as usize].read_time()
+            }
         }
     }
 }
 
 struct TimerGroupPlan {
-    hart_timer: Box<[usize]>,
+    hart_timer: HartSlotMap,
     shared_time_owner: Option<usize>,
 }
 
@@ -235,15 +251,15 @@ fn plan_timer_group(
         return Err(Error::InvalidParam);
     }
 
-    let mut hart_timer = Vec::with_capacity(hart_count);
-    for hart_idx in 0..hart_count {
+    let mut hart_timer = HartSlotMap::table(node_count);
+    for (hart_idx, hart) in HartId::all().enumerate() {
         let mut owner = None;
         for node_idx in 0..node_count {
             if node_covers_hart(node_idx, hart_idx) && owner.replace(node_idx).is_some() {
                 return Err(Error::InvalidParam);
             }
         }
-        hart_timer.push(owner.ok_or(Error::InvalidParam)?);
+        hart_timer.insert(hart, owner.ok_or(Error::InvalidParam)? as u32)?;
     }
 
     let mut shared_time: Option<(usize, PhysAddrRange)> = None;
@@ -259,7 +275,7 @@ fn plan_timer_group(
     }
 
     Ok(TimerGroupPlan {
-        hart_timer: hart_timer.into_boxed_slice(),
+        hart_timer,
         shared_time_owner: shared_time.map(|(owner, _)| owner),
     })
 }

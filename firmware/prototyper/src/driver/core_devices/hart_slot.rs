@@ -67,6 +67,20 @@ impl HartSlotMap {
         }
     }
 
+    /// Maps each enabled hart to its unique device in the group.
+    pub(super) fn group<'a>(maps: impl ExactSizeIterator<Item = &'a Self>) -> Result<Self> {
+        let mut owners = Self::table(maps.len());
+        for (slot, map) in (0..).zip(maps) {
+            for hart in HartId::all().filter(|&hart| map.get(hart).is_some()) {
+                owners.insert(hart, slot)?;
+            }
+        }
+        if !owners.covers_all_enabled() {
+            return Err(Error::InvalidParam);
+        }
+        Ok(owners)
+    }
+
     /// Returns the byte offset for a hart when `stride` is the slot size.
     pub(super) fn offset(&self, hart: HartId, stride: usize) -> Result<usize> {
         let slot = self.get(hart).ok_or(Error::InvalidParam)?;
