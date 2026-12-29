@@ -1,6 +1,7 @@
 //! Per-hart register slots for machine software interrupts and timers.
 
-use alloc::vec::Vec;
+use crate::config::HART_CAPACITY;
+use core::num::NonZeroU16;
 use runtime::{Error, Result, hart::HartId};
 
 /// Maps Runtime harts to device-local register slots.
@@ -10,7 +11,7 @@ pub(super) enum HartSlotMap {
     HartId { count: usize },
     /// The device assigns slots independently of the hardware hart ID.
     Table {
-        slots: Vec<Option<u32>>,
+        slots: [Option<NonZeroU16>; HART_CAPACITY],
         count: usize,
     },
 }
@@ -26,7 +27,7 @@ impl HartSlotMap {
     /// Creates an empty table for a device with `count` physical slots.
     pub(super) fn table(count: usize) -> Self {
         Self::Table {
-            slots: alloc::vec![None; HartId::count()],
+            slots: [None; HART_CAPACITY],
             count,
         }
     }
@@ -40,7 +41,9 @@ impl HartSlotMap {
         if entry.is_some() {
             return Err(Error::InvalidParam);
         }
-        *entry = Some(slot);
+        // Store slot + 1 so an unassigned entry fits in the same two bytes.
+        let slot = u16::try_from(slot).map_err(|_| Error::InvalidParam)?;
+        *entry = NonZeroU16::new(slot.checked_add(1).ok_or(Error::InvalidParam)?);
         Ok(())
     }
 
@@ -48,7 +51,7 @@ impl HartSlotMap {
     pub(super) fn get(&self, hart: HartId) -> Option<u32> {
         match self {
             Self::HartId { .. } => u32::try_from(hart.raw()).ok(),
-            Self::Table { slots, .. } => slots.get(hart.index()).copied().flatten(),
+            Self::Table { slots, .. } => slots.get(hart.index())?.map(|s| u32::from(s.get() - 1)),
         }
     }
 
